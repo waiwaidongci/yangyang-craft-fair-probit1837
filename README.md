@@ -41,9 +41,9 @@ curl --fail http://127.0.0.1:18279/api/workflow
 
 | 用户 | 角色权限 |
 |---|---|
-| analyst | 导入观测、提交计算、浏览并下载已发布产物 |
+| analyst | 导入观测、提交计算、巡场派单与查摊记录、浏览并下载已发布产物 |
 | reviewer | 审核门槛、记录最终结论、读取审计、下载已发布产物 |
-| reader | 查看观测、运行摘要和已发布产物 |
+| reader | 查看观测、运行摘要、巡场进度和已发布产物 |
 
 ## 按班次交接
 
@@ -71,6 +71,15 @@ curl --fail http://127.0.0.1:18279/api/auth/login \
 参数 `mode=all|routine|review` 用于筛选，`limit` 和 `offset` 用于分页。
 按 `queue` 返回分组数量和复核数，可把 `group_totals` 中的键传给 `group` 取得组内分页。各组同时汇总 `hold_unload_minutes`。
 响应包含原始观测批次 SHA-256，便于下游追踪。
+
+## 巡场派单
+
+审核通过后，门岗点清的本区空摊总数可用来派巡场员逐摊核实。获批产物中每条记录的 `standby_probability` 被当作该摊独立的空摊概率；门岗只点清了总数而没记摊号，因此派单按“空摊总数恰好等于点清数”这一条件重算各摊概率（`backend/src/domain/patrol.py`）。
+
+1. `POST /api/runs/{id}/patrol-sessions` 以 `zone`（默认 `main`）和 `empty_total` 建班。总数与获批预测矛盾时返回 422；同一运行同一分区只能建一次，名单在建班时快照。
+2. 巡场员每趟只查一摊：`POST /api/patrol-sessions/{id}/dispatches` 必须带 `Idempotency-Key`，正文 `strategy` 取 `standby`（候补先找到空摊：选概率最高者）或 `queue`（排位先查最拿不准的摊：选概率最接近 0.5 者）。同一键重试返回原派单，不重复派人；并发领单按会话串行，两人必分到不同摊。已出发的派单不因概率重算而改派。
+3. 查摊结果（包括晚到的记录）写入 `POST /api/patrol-sessions/{id}/reports`（`stall_id`、`empty`）。与门岗总数矛盾的记录返回 409；同一摊重复上报相同结果返回原记录，冲突结果返回 409。在途未报的摊仍计入余摊概率的总体。
+4. 回读：`GET /api/patrol-sessions/{id}` 汇总进度与各摊当前概率；`GET /api/patrol-sessions/{id}/dispatches/{dispatch_id}` 给出派定摊号、派单时的概率和选择理由。
 
 ## 观测与算法
 
